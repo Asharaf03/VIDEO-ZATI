@@ -39,12 +39,14 @@ TEXT = (255, 255, 255)
 MUTED = (203, 213, 225)
 
 # Layout
-PANEL = (60, 690, 1020, 1450)
+PANEL = (60, 730, 1020, 1470)
 PAD = 52
 INNER_X = PANEL[0] + PAD
 INNER_W = PANEL[2] - PANEL[0] - 2 * PAD
-PHOTO_CY, PHOTO_D = 375, 300
-SUB_CY = 1610
+PHOTO_CY, PHOTO_D = 365, 400
+FACE_DIR = os.path.join(BUILD, "face_frames")  # talking-head frames (25 fps), optional
+FACE_FPS = 25
+SUB_CY = 1635
 
 
 def font(weight, size):
@@ -443,7 +445,7 @@ def build_slide_pills(timeline):
         pill = rounded((pw, ph), ph // 2, (255, 255, 255, 30), outline=ACCENT + (150,), width=2)
         pill.alpha_composite(txt, (24, (ph - txt.height) // 2 + 1))
         nxt = [s for s in timeline if s["slide"] == si + 1]
-        pills.append(dict(sprite=pill, x=(W - pw) / 2, y=70,
+        pills.append(dict(sprite=pill, x=(W - pw) / 2, y=44,
                           t_in=0.2 if si == 0 else sents[0]["start"] - 0.05,
                           t_out=nxt[0]["start"] - 0.35 if nxt else 1e9))
     return pills
@@ -473,6 +475,10 @@ class Renderer:
         self.blobs = [(make_blob(ACCENT, 900, 60), 0.0), (make_blob((139, 92, 246), 1000, 55), 2.1),
                       (make_blob(ACCENT2, 800, 35), 4.2)]
         self.photo = make_photo()
+        self.face_frames = sorted(os.listdir(FACE_DIR)) if os.path.isdir(FACE_DIR) else []
+        big = PHOTO_D * 2
+        self.face_mask = Image.new("L", (big, big), 0)
+        ImageDraw.Draw(self.face_mask).ellipse((0, 0, big - 1, big - 1), fill=255)
         self.panel = rounded((PANEL[2] - PANEL[0], PANEL[3] - PANEL[1]), 44, (255, 255, 255, 18),
                              outline=(255, 255, 255, 38), width=2)
         self.name = text_sprite([PRESENTER], font("Bold", 54), TEXT, 60, shadow=True)
@@ -520,7 +526,15 @@ class Renderer:
         ring = self.ring(lv)
         paste(img, ring, W / 2 - ring.width / 2, PHOTO_CY - ring.height / 2, intro)
         d = int(PHOTO_D * (0.85 + 0.15 * intro) * (1 + 0.012 * math.sin(t * 1.3)))
-        ph = self.photo.resize((d, d), Image.BILINEAR)
+        if self.face_frames:
+            fi = min(int(t * FACE_FPS), len(self.face_frames) - 1)
+            fr = Image.open(os.path.join(FACE_DIR, self.face_frames[fi])).convert("RGB")
+            fr = fr.resize((PHOTO_D * 2, PHOTO_D * 2), Image.BICUBIC).convert("RGBA")
+            fr.putalpha(self.face_mask)
+            d = int(PHOTO_D * (0.85 + 0.15 * intro))
+            ph = fr.resize((d, d), Image.BILINEAR)
+        else:
+            ph = self.photo.resize((d, d), Image.BILINEAR)
         paste(img, ph, W / 2 - d / 2, PHOTO_CY - d / 2, intro)
         paste(img, self.name, W / 2 - self.name.width / 2, PHOTO_CY + PHOTO_D / 2 + 26 + 20 * (1 - intro),
               intro)
