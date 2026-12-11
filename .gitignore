@@ -1,0 +1,4 @@
+video/build/
+__pycache__/
+video/assets/
+video/output/
