@@ -119,6 +119,21 @@ def write_wav(path, audio, sr):
         w.writeframes(audio.tobytes())
 
 
+def mouth_levels(audio, sr, n_frames):
+    """Fast-reacting 0..1 mouth opening per frame (closes between syllables)."""
+    hop = sr / FPS
+    a = audio.astype(np.float32) / 32768
+    lv = np.array([math.sqrt(float(np.mean(a[int(f * hop): int((f + 1) * hop)] ** 2) or 0))
+                   for f in range(n_frames)])
+    ref = np.percentile(lv[lv > 0.01], 85) if np.any(lv > 0.01) else 1
+    lv = np.clip((lv - 0.012) / (ref - 0.012), 0, 1) ** 0.8
+    out = np.zeros_like(lv)
+    for f in range(n_frames):
+        prev = out[f - 1] if f else 0
+        out[f] = prev + (lv[f] - prev) * (0.75 if lv[f] > prev else 0.45)
+    return out
+
+
 def voice_levels(audio, sr, n_frames):
     """Smoothed 0..1 loudness per video frame (drives the speaking ring)."""
     hop = sr / FPS
@@ -236,8 +251,8 @@ def make_blob(color, size, alpha):
     return im.filter(ImageFilter.GaussianBlur(size * 0.12))
 
 
-def make_photo():
-    im = Image.open(PHOTO).convert("RGB")
+def make_photo(im=None):
+    im = im or Image.open(PHOTO).convert("RGB")
     cx, cy, side = 545, 585, 760  # face-centred square crop
     im = im.crop((cx - side // 2, cy - side // 2, cx + side // 2, cy + side // 2))
     big = PHOTO_D * 2
@@ -468,13 +483,17 @@ def build_subtitles(timeline):
 # ---------------------------------------------------------------- renderer
 
 class Renderer:
-    def __init__(self, timeline, levels, total):
+    def __init__(self, timeline, levels, total, mouth):
         self.total = total
         self.levels = levels
+        self.mouth = mouth
         self.bg = make_background()
         self.blobs = [(make_blob(ACCENT, 900, 60), 0.0), (make_blob((139, 92, 246), 1000, 55), 2.1),
                       (make_blob(ACCENT2, 800, 35), 4.2)]
         self.photo = make_photo()
+        from mouth import open_mouth
+        src = Image.open(PHOTO).convert("RGB")
+        self.mouth_imgs = [make_photo(open_mouth(src, q / 12)) for q in range(13)]
         self.face_frames = sorted(os.listdir(FACE_DIR)) if os.path.isdir(FACE_DIR) else []
         big = PHOTO_D * 2
         self.face_mask = Image.new("L", (big, big), 0)
@@ -534,7 +553,11 @@ class Renderer:
             d = int(PHOTO_D * (0.85 + 0.15 * intro))
             ph = fr.resize((d, d), Image.BILINEAR)
         else:
-            ph = self.photo.resize((d, d), Image.BILINEAR)
+            q = int(round(min(1.0, self.mouth[min(f, len(self.mouth) - 1)]) * 12))
+            ph = self.mouth_imgs[q].resize((d, d), Image.BILINEAR)
+            # gentle head motion: tiny tilt + bob, a bit livelier while speaking
+            ang = 1.6 * math.sin(t * 0.9) + 0.8 * math.sin(t * 2.3) * lv
+            ph = ph.rotate(ang, resample=Image.BICUBIC)
         paste(img, ph, W / 2 - d / 2, PHOTO_CY - d / 2, intro)
         paste(img, self.name, W / 2 - self.name.width / 2, PHOTO_CY + PHOTO_D / 2 + 26 + 20 * (1 - intro),
               intro)
@@ -609,7 +632,7 @@ def main():
     write_wav(wav, audio, sr)
     n = int(math.ceil(total * FPS))
     print(f"Duration {total:.1f}s, {n} frames")
-    R = Renderer(timeline, voice_levels(audio, sr, n), total)
+    R = Renderer(timeline, voice_levels(audio, sr, n), total, mouth_levels(audio, sr, n))
 
     if preview is not None:
         for sec in preview:
@@ -632,7 +655,7 @@ def main():
     lst = os.path.join(BUILD, "segments.txt")
     with open(lst, "w") as fh:
         fh.writelines(f"file '{s}'\n" for s in segs)
-    out = os.path.join(OUT, "izzati_slides_4-6.mp4")
+    out = os.path.join(OUT, "izzati_slides_4-6_talking.mp4")
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst,
                     "-i", wav, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
                     "-movflags", "+faststart", "-shortest", out], check=True)
